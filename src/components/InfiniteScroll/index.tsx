@@ -1,15 +1,25 @@
 'use client';
 
-import { useEffect, useRef, useCallback, useState, useMemo } from 'react';
-import fetchMoviesApi, { ApiResponse, Movie } from '../../lib/fetchMovies';
+import React, { useEffect, useRef, useCallback, useState, useMemo } from 'react';
 
-interface InfiniteScrollProps {
+interface InfiniteScrollProps<T> {
+  fetchData: (page: number) => Promise<{ results: T[]; total_pages: number }>;
+  renderItem: (item: T) => React.ReactElement;
   direction?: 'down' | 'up';
   loadMore?: () => void;
+  initialData?: T[];
+  className?: string;
 }
 
-function InfiniteScroll({ direction = 'down', loadMore }: InfiniteScrollProps) {
-  const [movies, setMovies] = useState<Movie[]>([]);
+export function InfiniteScroll<T>({
+  fetchData,
+  renderItem,
+  direction = 'down',
+  loadMore,
+  initialData,
+  className
+}: InfiniteScrollProps<T>) {
+  const [data, setData] = useState<T[]>(initialData || []);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
   const [initialLoading, setInitialLoading] = useState(false);
@@ -20,18 +30,17 @@ function InfiniteScroll({ direction = 'down', loadMore }: InfiniteScrollProps) {
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // Modified fetchMovies to support isFetching flag (always append; render handles order)
-  const fetchMovies = useCallback(async (pageToFetch: number, isLoadMore = false) => {
+  const fetchItems = useCallback(async (pageToFetch: number, isLoadMore = false) => {
     if (isLoadMore) {
       setLoadingMore(true);
     } else {
       setInitialLoading(true);
     }
     setError(null);
-    try{
-      const data = await fetchMoviesApi(pageToFetch);
-      setMovies(prev => [...prev, ...data.results]);
-      setTotalPages(data.total_pages);
+    try {
+      const response = await fetchData(pageToFetch);
+      setData(prev => [...prev, ...response.results]);
+      setTotalPages(response.total_pages);
     } catch (err: any) {
       setError(err.message || 'Unknown error');
     } finally {
@@ -42,12 +51,12 @@ function InfiniteScroll({ direction = 'down', loadMore }: InfiniteScrollProps) {
         setHasStarted(true);
       }
     }
-  }, []);
+  }, [fetchData]);
 
   // Initial fetch
   useEffect(() => {
-    fetchMovies(1);
-  }, [fetchMovies]);
+    fetchItems(1);
+  }, [fetchItems]);
 
   // Use the loadMore prop if provided, else default behavior
   const handleLoadMore = useCallback(() => {
@@ -58,40 +67,37 @@ function InfiniteScroll({ direction = 'down', loadMore }: InfiniteScrollProps) {
     if (!initialLoading && !loadingMore && (totalPages === null || page < totalPages)) {
       const nextPage = page + 1;
       setPage(nextPage);
-      fetchMovies(nextPage, true);
+      fetchItems(nextPage, true);
     }
-  }, [loadMore, initialLoading, loadingMore, page, totalPages, fetchMovies]);
+  }, [loadMore, initialLoading, loadingMore, page, totalPages, fetchItems]);
 
-  const handleIntersect = useCallback(
-    (entries: IntersectionObserverEntry[]) => {
+  useEffect(() => {
+    const handleIntersect = (entries: IntersectionObserverEntry[]) => {
       const entry = entries[0];
       if (entry.isIntersecting && !initialLoading && !loadingMore && (totalPages === null || page < totalPages)) {
         handleLoadMore();
       }
-    },
-    [handleLoadMore, initialLoading, loadingMore, page, totalPages]
-  );
+    };
 
-  useEffect(() => {
     if (!hasStarted) return;
     const node = direction === 'up' ? topSentinelRef.current : sentinelRef.current;
     if (!node) return;
-    const observer = new window.IntersectionObserver(handleIntersect, {
+    const observer = new IntersectionObserver(handleIntersect, {
       root: null,
-      threshold: 1,
+      threshold: 0,
       rootMargin: '0px',
     });
     observer.observe(node);
     return () => {
       observer.disconnect();
     };
-  }, [handleIntersect, direction, hasStarted]);
+  }, [direction, hasStarted, handleLoadMore, initialLoading, loadingMore, totalPages, page]);
 
-  const displayMovies = useMemo(() => {
-    return direction === 'up' ? [...movies].reverse() : movies;
-  }, [movies, direction]);
+  const displayData = useMemo(() => {
+    return direction === 'up' ? [...data].reverse() : data;
+  }, [data, direction]);
 
-  if (initialLoading && movies.length === 0) {
+  if (initialLoading && data.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center mt-20 gap-3">
         <div className="h-8 w-8 rounded-full border-4 border-gray-300 border-t-gray-700 animate-spin" />
@@ -99,31 +105,19 @@ function InfiniteScroll({ direction = 'down', loadMore }: InfiniteScrollProps) {
       </div>
     );
   }
-  if (error && movies.length === 0) {
+  if (error && data.length === 0) {
     return <p className="text-center text-red-500 text-xl mt-20">Error: {error}</p>;
   }
 
   return (
-    <div className="flex-1 w-full max-w-7xl mx-auto px-4 pb-8">
+    <div className={`flex-1 w-full max-w-7xl mx-auto px-4 pb-8 ${className || ''}`}>
       {direction === 'up' ? <div ref={topSentinelRef} className="h-2 bg-amber-900" /> : null}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
-        {displayMovies.map((movie) => (
-          <div
-            key={movie.id}
-            className="bg-white rounded-lg shadow hover:shadow-lg transition flex flex-col items-center p-3 min-h-[240px]"
-          >
-            <img
-              src={movie.poster_path ? `https://image.tmdb.org/t/p/w300${movie.poster_path}` : 'https://via.placeholder.com/160x240?text=No+Image'}
-              alt={movie.title}
-              className="w-32 h-48 object-cover rounded mb-2 bg-gray-200"
-            />
-            <span className="font-medium text-center text-gray-700 text-base line-clamp-2">{movie.title}</span>
-          </div>
-        ))}
+        {displayData.map((item) => renderItem(item))}
       </div>
       {direction === 'down' ? <div ref={sentinelRef} className="h-2 bg-amber-900" /> : null}
       <div className="text-center py-4 text-gray-500 flex items-center justify-center gap-2">
-        {loadingMore && movies.length > 0 ? (
+        {loadingMore && data.length > 0 ? (
           <>
             <span className="inline-block h-4 w-4 rounded-full border-2 border-gray-300 border-t-gray-700 animate-spin" />
             <span>Loading more...</span>
@@ -134,5 +128,3 @@ function InfiniteScroll({ direction = 'down', loadMore }: InfiniteScrollProps) {
     </div>
   );
 }
-
-export default InfiniteScroll;

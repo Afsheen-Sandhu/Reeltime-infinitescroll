@@ -1,84 +1,117 @@
 'use client';
 
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
-import { useInView } from 'react-intersection-observer';
+import { useEffect, useRef, useCallback, useState } from 'react';
+import fetchMoviesApi, { ApiResponse, Movie } from '../../lib/fetchMovies';
 
-function Projects() {
-  // Genre id 16 is Animation according to TMDB's genre list: https://developers.themoviedb.org/3/genres/get-movie-list
-  const fetchMovies = async ({ pageParam = 1 }) => {
-    const res = await fetch(
-      `https://api.themoviedb.org/3/discover/movie?api_key=62ad8321a5a017dd14f50774871ddcb3&with_genres=16&page=${pageParam}`
-    );
-    if (!res.ok) throw new Error('Network response was not ok');
-    const data = await res.json();
-    console.log('TMDB API response:', data); // Log the parsed API response
-    return data;
-  };
+interface InfiniteScrollProps {
+  direction?: 'down' | 'up';
+  loadMore?: () => void;
+}
 
-  const {
-    data,
-    error,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-    status,
-  } = useInfiniteQuery({
-    queryKey: ['movies'],
-    queryFn: fetchMovies,
-    initialPageParam: 1,
-    getNextPageParam: (lastPage, allPages) => {
-      const nextPage = allPages.length + 1;
-      return nextPage <= lastPage.total_pages ? nextPage : undefined;
+function InfiniteScroll({ direction = 'down', loadMore }: InfiniteScrollProps) {
+  const [movies, setMovies] = useState<Movie[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [isFetching, setIsFetching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Modified fetchMovies to support isFetching flag
+  const fetchMovies = useCallback(async (pageToFetch: number, isLoadMore = false) => {
+    if (isLoadMore) {
+      setIsFetching(true);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
+    try{
+      const data = await fetchMoviesApi(pageToFetch);
+      setMovies(prev => [...prev, ...data.results]);
+      setTotalPages(data.total_pages);
+    } catch (err: any) {
+      setError(err.message || 'Unknown error');
+    } finally {
+      if (isLoadMore) {
+        setIsFetching(false);
+      } else {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  // Initial fetch
+  useEffect(() => {
+    fetchMovies(1);
+  }, [fetchMovies]);
+
+  // Use the loadMore prop if provided, else default behavior
+  const handleLoadMore = useCallback(() => {
+    if (loadMore) {
+      loadMore();
+    } else if (!loading && !isFetching && (totalPages === null || page < totalPages)) {
+      const nextPage = page + 1;
+      setPage(nextPage);
+      fetchMovies(nextPage, true);
+    }
+  }, [loadMore, loading, isFetching, page, totalPages, fetchMovies]);
+
+  const handleIntersect = useCallback(
+    (entries: IntersectionObserverEntry[]) => {
+      const entry = entries[0];
+      if (entry.isIntersecting && !loading && (totalPages === null || page < totalPages)) {
+        handleLoadMore();
+      }
     },
-  });
-
-  const { ref: sentinelRef, inView } = useInView({
-    threshold: 1.0,
-    rootMargin: '0px',
-    triggerOnce: false,
-  });
+    [handleLoadMore, loading, page, totalPages]
+  );
 
   useEffect(() => {
-    if (inView && hasNextPage && !isFetchingNextPage) {
-      fetchNextPage();
-    }
-  }, [inView, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    const node = sentinelRef.current;
+    if (!node) return;
+    const observer = new window.IntersectionObserver(handleIntersect, {
+      root: null,
+      threshold: 1.0,
+      rootMargin: direction === 'down' ? '0px 0px 0px 0px' : '0px 0px 100% 0px',
+    });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+    };
+  }, [handleIntersect, direction]);
 
-  if (status === 'pending') {
+  if (loading && movies.length === 0) {
     return <p className="text-center text-2xl mt-20">Loading...</p>;
   }
-  if (status === 'error') {
-    return <p className="text-center text-red-500 text-xl mt-20">Error: {error.message}</p>;
+  if (error && movies.length === 0) {
+    return <p className="text-center text-red-500 text-xl mt-20">Error: {error}</p>;
   }
 
   return (
     <div className="flex-1 w-full max-w-7xl mx-auto px-4 pb-8">
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
-        {data.pages.map((group, i) => (
-          <>
-            {group.results.map((movie: { id: number; title: string; poster_path: string }) => (
-              <div
-                key={movie.id}
-                className="bg-white rounded-lg shadow hover:shadow-lg transition flex flex-col items-center p-3 min-h-[240px]"
-              >
-                <img
-                  src={movie.poster_path ? `https://image.tmdb.org/t/p/w300${movie.poster_path}` : 'https://via.placeholder.com/160x240?text=No+Image'}
-                  alt={movie.title}
-                  className="w-32 h-48 object-cover rounded mb-2 bg-gray-200"
-                />
-                <span className="font-medium text-center text-gray-700 text-base line-clamp-2">{movie.title}</span>
-              </div>
-            ))}
-          </>
+        {movies.map((movie) => (
+          <div
+            key={movie.id}
+            className="bg-white rounded-lg shadow hover:shadow-lg transition flex flex-col items-center p-3 min-h-[240px]"
+          >
+            <img
+              src={movie.poster_path ? `https://image.tmdb.org/t/p/w300${movie.poster_path}` : 'https://via.placeholder.com/160x240?text=No+Image'}
+              alt={movie.title}
+              className="w-32 h-48 object-cover rounded mb-2 bg-gray-200"
+            />
+            <span className="font-medium text-center text-gray-700 text-base line-clamp-2">{movie.title}</span>
+          </div>
         ))}
       </div>
-      <div ref={sentinelRef} className="h-2" />
+      <div ref={sentinelRef} className="h-2 bg-amber-900" />
       <div className="text-center py-4 text-gray-500">
-        {isFetchingNextPage ? 'Loading more...' : !hasNextPage ? 'Nothing more to load' : null}
+        {isFetching && movies.length > 0 ? 'Loading more...' : null}
+        {!isFetching && !loading && totalPages !== null && page >= totalPages ? 'Nothing more to load' : null}
       </div>
     </div>
   );
 }
 
-export default Projects;
+export default InfiniteScroll;
